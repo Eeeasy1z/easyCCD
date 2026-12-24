@@ -18,6 +18,7 @@ Repository guidance for autonomous coding agents working in `easyCCD`.
 - `src/comm/` — serial I/O manager + frame parsing (`serial_manager.py`)
 - `src/core/` — capture handoff (`capture.py`), filtering and threshold algorithms
 - `src/core/csv_io.py` — Qt-free CSV codecs and atomic writes; `src/core/firmware_replay.py` and `src/replay.py` — [robot replay and version history](docs/固件回放与版本演化.md).
+- `src/core/dataset_*.py` — [portable experiments](docs/数据集实验室.md), `src/dataset.py` — headless batch CLI; `src/ui/dataset_dialog.py` — optional lab UI.
 - `src/ui/controllers/` — live preview, recording, CSV playback, filters and threshold controls
 - `src/core/filters/` — filter ABC + concrete filters (`mean`, `median`, `gaussian`)
 - `src/utils/` — helpers and mock generators
@@ -117,9 +118,10 @@ If they are added later, fold their guidance into this file and resolve any conf
 
 ## 8) Data invariants
 
-- Keep ordinary playback permissive and time-sorted. Firmware comparisons must use strict raw v2 in file order with FIR resets at batch changes and frame gaps. Never choose an executable from CSV contents. Set `EASYCCD_REPLAY_ENGINE` to the trusted robot host build to run both integration tests.
+- Keep ordinary playback permissive and time-sorted. Firmware comparisons must use strict raw v2 in file order with FIR resets at batch changes and frame gaps. Never choose an executable from CSV contents. Set `EASYCCD_REPLAY_ENGINE` to the trusted robot host build to run all cross-repository integration tests.
 - Preserve the first 132 v2 CSV columns and old-file playback. Only mark newly acquired, unfiltered payloads as raw. The PC timestamp is not MCU sample time.
 - Keep latest-only preview separate from the bounded per-batch deque. Never change capacity mid-recording or remove batches on cancelled/failed export.
+- The experiment sink only enqueues; never do file I/O or Qt work in `CaptureBuffer.push`. Never publish interrupted runs as complete. Keep raw bytes separate from annotations, validate checksums and segment boundaries, and score only labeled frames. Compare only identical corpora and labels. Keep real data, reports and binaries out of Git.
 - No real hardware is required for unit tests. Distinguish simulated throughput from hardware measurements.
 
 For non-trivial changes, include a brief “verification performed” note listing exact commands run.
