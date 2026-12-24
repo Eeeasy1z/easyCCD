@@ -33,6 +33,7 @@ from comm.serial_manager import SerialManager
 from core.capture import CaptureBuffer
 from core.filter_pipeline import FilterPipeline
 from ui.controllers import FilterController, PlaybackController, RecordingController, SerialController, ThresholdController
+from ui.controllers.firmware_replay_controller import compare_firmware
 from ui.widgets.binary_preview_widget import BinaryPreviewWidget
 from ui.widgets.data_table_widget import DataTableWidget
 from ui.widgets.raw_stream_widget import RawStreamWidget
@@ -165,6 +166,9 @@ class MainWindow(QMainWindow):
         self._tools_clear_filter_action = QAction("清空滤波链", self)
         self._tools_menu.addAction(self._tools_toggle_filter_action)
         self._tools_menu.addAction(self._tools_clear_filter_action)
+        self._tools_menu.addSeparator()
+        self._compare_action = QAction("对比固件寻线档位…", self)
+        self._tools_menu.addAction(self._compare_action)
 
         self._settings_menu = menu_bar.addMenu("设置")
         self._settings_choose_dir_action = QAction("设置保存目录", self)
@@ -618,6 +622,7 @@ class MainWindow(QMainWindow):
         self._file_exit_action.triggered.connect(self.close)
         self._tools_toggle_filter_action.triggered.connect(self._toggle_filter_panel)
         self._tools_clear_filter_action.triggered.connect(self._clear_filter_steps)
+        self._compare_action.triggered.connect(lambda: compare_firmware(self, self._default_record_dir))
         self._settings_choose_dir_action.triggered.connect(self._choose_default_record_dir)
         self._settings_reset_dir_action.triggered.connect(self._reset_default_record_dir)
         self._help_protocol_action.triggered.connect(self._show_protocol_help)
