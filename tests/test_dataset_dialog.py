@@ -113,4 +113,9 @@ class DatasetDialogTests(unittest.TestCase):
             self.d.run.click()
         self.warning.assert_not_called()
         self.assertIn("2/3", result.call_args.args[-1])
-        self.assertEqual(len(list(self.d.root.glob("reports/*/result.json"))), 1)
+        results = list(self.d.root.glob("reports/*/result.json"))
+        self.assertEqual(len(results), 1)
+        with patch("ui.dataset_dialog.QFileDialog.getExistingDirectory", return_value=str(results[0].parent)), \
+             patch.object(QMessageBox, "information") as delta:
+            self.d.compare()
+            self.assertIn("符合数变化 +0", delta.call_args.args[-1])

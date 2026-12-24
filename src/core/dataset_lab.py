@@ -124,6 +124,7 @@ def describe(folder: Path, baseline: Path | None = None) -> str:
         text = f'{mode}：{counts["total"]} 帧，零峰 {counts["zero"]}'
         if count:
             text += f'，标注峰数符合 {hit}/{count} ({hit/count:.1%})，漏检 {counts["miss"]}，误检 {counts["false_positive"]}'
+            text += f'，峰数错 {counts["wrong_count"]}'
             if old:
                 text += f'，符合数变化 {hit - old["totals"][mode]["correct"]:+d}'
         else:

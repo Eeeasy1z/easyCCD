@@ -180,6 +180,7 @@ class DatasetDialog(QDialog):
         self.path.setStyleSheet("color:#99b4c5")
         self.path.setTextFormat(Qt.PlainText)
         footer.addWidget(self.path, 1)
+        footer.addWidget(button("对比两次回归", self.compare))
         footer.addWidget(button("打开实验库", self.open_folder))
         footer.addWidget(button("返回主窗口", self.accept))
         layout.addLayout(footer)
@@ -193,7 +194,10 @@ class DatasetDialog(QDialog):
         self.path.setText(str(self.root)[-88:])
         self.path.setToolTip(str(self.root))
         try:
-            self.items = catalog(self.root)
+            warnings = []
+            self.items = catalog(self.root, warnings=warnings)
+            if warnings:
+                QMessageBox.warning(self, "以下实验清单损坏，已从列表和筛选回归中排除", "\n".join(warnings[:8]))
         except ERRORS as exc:
             QMessageBox.warning(self, "实验库读取失败", str(exc))
         if item:
@@ -325,6 +329,20 @@ class DatasetDialog(QDialog):
             return
         except ERRORS as exc:
             QMessageBox.warning(self, "未发布报告", str(exc))
+
+    def compare(self) -> None:
+        reports = self.root / "reports"
+        selections = []
+        for title in ("选择基准报告目录（包含 result.json）", "选择候选报告目录（包含 result.json）"):
+            folder = QFileDialog.getExistingDirectory(self, title, str(reports))
+            if not folder:
+                return
+            selections.append(Path(folder))
+        try:
+            delta = run_csv_task(self, "核对数据和标注版本", lambda _: describe(selections[1], selections[0]))
+            QMessageBox.information(self, "回归对比", delta)
+        except ERRORS as exc:
+            QMessageBox.warning(self, "无法比较", str(exc))
 
     def done(self, result: int) -> None:
         self.view.load(None)

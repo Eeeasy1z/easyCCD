@@ -41,6 +41,17 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(OSError):
             verify(self.root, key)
 
+    def test_catalog_shows_healthy_runs_but_cli_rejects_partial_corpus(self) -> None:
+        run = archive(self.root, SAMPLE, self.meta)
+        invalid = self.root / "runs" / ("f" * 16)
+        invalid.mkdir()
+        (invalid / "manifest.json").write_text("{", encoding="utf-8")
+        warnings = []
+        self.assertEqual(catalog(self.root, warnings=warnings), [run])
+        self.assertEqual(len(warnings), 1)
+        with self.assertRaises(ValueError):
+            catalog(self.root)
+
     def test_invalid_and_cancel_never_visible(self) -> None:
         with self.assertRaises(CsvCancelled):
             archive(self.root, SAMPLE, self.meta, cancelled=lambda: True)

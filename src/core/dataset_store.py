@@ -78,8 +78,18 @@ def read_run(root: Path, key: str) -> dict:
     return item
 
 
-def catalog(root: Path) -> list[dict]:
-    runs = [read_run(root, p.name) for p in (root / "runs").glob("*") if not p.name.startswith(".") and p.is_dir()]
+def catalog(root: Path, *, warnings: list[str] | None = None) -> list[dict]:
+    """Browsing can isolate malformed manifests. Batch commands fail closed by default."""
+    runs = []
+    for path in (root / "runs").glob("*"):
+        if path.name.startswith(".") or not path.is_dir():
+            continue
+        try:
+            runs.append(read_run(root, path.name))
+        except (OSError, ValueError) as exc:
+            if warnings is None:
+                raise
+            warnings.append(f"{path.name}: {exc}")
     return sorted(runs, key=lambda item: (item["created"], item["id"]), reverse=True)
 
 
