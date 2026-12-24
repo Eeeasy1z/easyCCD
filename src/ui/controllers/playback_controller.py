@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
@@ -11,9 +12,7 @@ class PlaybackController:
         self._window = window
 
     def _ensure_playback_without_serial_conflict(self) -> None:
-        if self._window._connected:
-            self._window._serial_controller.disconnect_serial(async_mode=False)
-            self._window.set_status_text("状态: 已断开串口，开始回放")
+        self._window._serial_controller.prepare_playback()
 
     def _stop_playback_ui(self) -> None:
         self._window._playback_playing = False
@@ -33,7 +32,6 @@ class PlaybackController:
         self._window._playback_slider.blockSignals(False)
 
     def load_playback_csv(self) -> None:
-        self._ensure_playback_without_serial_conflict()
         selected_path, _ = QFileDialog.getOpenFileName(
             self._window,
             "加载回放CSV",
@@ -48,52 +46,56 @@ class PlaybackController:
 
         try:
             with path_obj.open("r", encoding="utf-8-sig", newline="") as csv_file:
-                rows = list(csv.reader(csv_file))
-        except OSError as exc:
+                rows = csv.reader(csv_file)
+                header = next(rows, [])
+                has_schema = len(header) >= 3 and header[0] == "schema_version"
+                scene_column = header.index("场景标签") if "场景标签" in header else None
+                scenes: dict[int, str] = {}
+                required_pixel_cols = 128
+
+                parsed_entries: list[tuple[float, int, int, tuple[int, float, list[int]]]] = []
+                for raw in rows:
+                    if not raw:
+                        continue
+                    try:
+                        batch_no = 0
+                        if has_schema:
+                            schema_version = raw[0].strip() if len(raw) > 0 else ""
+                            if schema_version == "v2":
+                                if len(raw) < 132:
+                                    continue
+                                batch_no = int(raw[1])
+                                frame_no = int(raw[2])
+                                timestamp = float(raw[3])
+                                pixel_start = 4
+                            elif schema_version == "v1":
+                                if len(raw) < 131:
+                                    continue
+                                frame_no = int(raw[1])
+                                timestamp = float(raw[2])
+                                pixel_start = 3
+                            else:
+                                continue
+                        else:
+                            frame_no = int(raw[0])
+                            timestamp = float(raw[1]) if len(raw) > 1 else 0.0
+                            pixel_start = 2
+                        payload = [int(value) for value in raw[pixel_start : pixel_start + required_pixel_cols]]
+                    except (ValueError, IndexError):
+                        continue
+
+                    if len(payload) < required_pixel_cols:
+                        continue
+                    if not math.isfinite(timestamp) or not all(0 <= px <= 255 for px in payload):
+                        continue
+                    if scene_column is not None and scene_column < len(raw):
+                        scenes.setdefault(batch_no, raw[scene_column][:60])
+                    frame_data = (frame_no, timestamp, payload)
+                    parsed_entries.append((timestamp, batch_no, frame_no, frame_data))
+
+        except (OSError, UnicodeError, csv.Error) as exc:
             QMessageBox.critical(self._window, "加载失败", f"读取CSV失败: {exc}")
             return
-
-        if not rows:
-            QMessageBox.warning(self._window, "提示", "CSV为空，无法回放。")
-            return
-
-        header = rows[0]
-        has_schema = len(header) >= 3 and header[0] == "schema_version"
-        required_pixel_cols = 128
-
-        parsed_entries: list[tuple[float, int, int, tuple[int, float, list[int]]]] = []
-        for raw in rows[1:]:
-            if not raw:
-                continue
-            try:
-                batch_no = 0
-                if has_schema:
-                    schema_version = raw[0].strip() if len(raw) > 0 else ""
-                    if schema_version == "v2":
-                        if len(raw) < 132:
-                            continue
-                        batch_no = int(raw[1])
-                        frame_no = int(raw[2])
-                        timestamp = float(raw[3])
-                        pixel_start = 4
-                    else:
-                        if len(raw) < 131:
-                            continue
-                        frame_no = int(raw[1])
-                        timestamp = float(raw[2])
-                        pixel_start = 3
-                else:
-                    frame_no = int(raw[0])
-                    timestamp = float(raw[1]) if len(raw) > 1 else 0.0
-                    pixel_start = 2
-                payload = [int(value) for value in raw[pixel_start : pixel_start + required_pixel_cols]]
-            except (ValueError, IndexError):
-                continue
-
-            if len(payload) < required_pixel_cols:
-                payload.extend([0] * (required_pixel_cols - len(payload)))
-            frame_data = (frame_no, timestamp, payload[:required_pixel_cols])
-            parsed_entries.append((timestamp, batch_no, frame_no, frame_data))
 
         parsed_entries.sort(key=lambda item: (item[0], item[1], item[2]))
         parsed_frames = [entry[3] for entry in parsed_entries]
@@ -105,6 +107,7 @@ class PlaybackController:
 
         self._window._playback_frames = parsed_frames
         self._window._playback_batch_ids = parsed_batch_ids
+        self._window._playback_scenes = scenes
         self._window._playback_index = 0
         self._enable_loaded_playback_controls(len(parsed_frames))
         self.apply_playback_speed()
@@ -112,23 +115,27 @@ class PlaybackController:
         self._window._status_label.setText(f"状态: 已加载回放数据 {len(parsed_frames)} 帧")
 
     def show_playback_frame(self, index: int) -> None:
-        self._ensure_playback_without_serial_conflict()
         if not self._window._playback_frames:
             return
         if index < 0 or index >= len(self._window._playback_frames):
             return
 
+        self._ensure_playback_without_serial_conflict()
         frame_no, _timestamp, payload = self._window._playback_frames[index]
         batch_id = 0
         if 0 <= index < len(self._window._playback_batch_ids):
             batch_id = self._window._playback_batch_ids[index]
         batch_suffix = f" 批次{batch_id}" if batch_id > 0 else ""
-        filtered_payload = self._window._apply_pipeline_safe(payload)
+        scene = self._window._playback_scenes.get(batch_id, "")
+        if scene:
+            batch_suffix += f" · {scene[:16]}" + ("…" if len(scene) > 16 else "")
+        filtered_payload, stages = self._window._filter_controller.apply_pipeline_with_stages_safe(payload)
         self._window._playback_index = index
         self._window.render_frame_views(
             payload,
             filtered_payload,
             frame_no,
+            stage_curves=stages,
             frame_label=f"帧号: {frame_no}{batch_suffix} (回放 {index + 1}/{len(self._window._playback_frames)})",
         )
         self._window._raw_stream_widget.append_frame(frame_no, payload, source="回放")

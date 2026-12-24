@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QScrollArea,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from comm.serial_manager import SerialManager
+from core.capture import CaptureBuffer
 from core.filter_pipeline import FilterPipeline
 from ui.controllers import FilterController, PlaybackController, RecordingController, SerialController, ThresholdController
 from ui.widgets.binary_preview_widget import BinaryPreviewWidget
@@ -65,7 +68,8 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
 
 
 class SerialSignalBridge(QObject):
-    data_received = Signal(list, int, float)
+    ports_ready = Signal(object)
+    receive_error = Signal(int, str)
     connect_result = Signal(bool, str, str, int, int)
     disconnect_result = Signal(bool, int)
 
@@ -77,9 +81,15 @@ class MainWindow(QMainWindow):
         self.resize(1360, 820)
 
         self._serial_manager = SerialManager()
-        self._bridge = SerialSignalBridge()
+        self._bridge = SerialSignalBridge(self)
+        self._capture = CaptureBuffer()
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setInterval(33)
         self._app_data_dir = Path.cwd() / "数据保存"
-        self._app_data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._app_data_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            self._app_data_dir = Path.home()
 
         self._connected = False
         self._latest_payload: list[int] = []
@@ -93,6 +103,7 @@ class MainWindow(QMainWindow):
         self._record_batches: list = []
         self._playback_frames: list[tuple[int, float, list[int]]] = []
         self._playback_batch_ids: list[int] = []
+        self._playback_scenes: dict[int, str] = {}
         self._playback_index = -1
         self._playback_timer = QTimer(self)
         self._playback_playing = False
@@ -132,6 +143,8 @@ class MainWindow(QMainWindow):
         self._threshold_controller.on_threshold_mode_changed(self._threshold_mode)
         self.refresh_ports()
         self._port_slow_refresh_timer.start()
+        self._preview_timer.timeout.connect(self._serial_controller.preview_tick)
+        self._preview_timer.start()
         self._apply_dark_theme()
 
     def _build_menu_bar(self) -> None:
@@ -148,7 +161,7 @@ class MainWindow(QMainWindow):
         self._file_menu.addAction(self._file_exit_action)
 
         self._tools_menu = menu_bar.addMenu("工具")
-        self._tools_toggle_filter_action = QAction("显示/隐藏滤波面板", self)
+        self._tools_toggle_filter_action = QAction("切换采集 / 滤波", self)
         self._tools_clear_filter_action = QAction("清空滤波链", self)
         self._tools_menu.addAction(self._tools_toggle_filter_action)
         self._tools_menu.addAction(self._tools_clear_filter_action)
@@ -188,14 +201,14 @@ class MainWindow(QMainWindow):
         top_controls_row = QHBoxLayout()
         top_controls_row.setSpacing(8)
 
-        self._connect_button = QPushButton("", self)
-        self._connect_button.setFixedSize(20, 20)
+        self._connect_button = QPushButton("连接", self)
+        self._connect_button.setMinimumWidth(76)
         self._connect_button.setToolTip("串口连接/断开")
         top_controls_row.addWidget(self._connect_button)
 
         top_controls_row.addWidget(QLabel("COM口:", self))
         self._port_combo = AutoRefreshPortComboBox(self)
-        self._port_combo.setMinimumWidth(150)
+        self._port_combo.setMinimumWidth(105)
         top_controls_row.addWidget(self._port_combo)
 
         top_controls_row.addWidget(QLabel("波特率:", self))
@@ -214,7 +227,15 @@ class MainWindow(QMainWindow):
 
         self._record_button = QPushButton(self)
         self._record_button.setFixedHeight(30)
+        self._record_button.setToolTip("逐帧录制原始灰度值。结束后暂存，需在文件菜单导出 CSV。")
+        self._record_button.setEnabled(False)
         top_controls_row.addWidget(self._record_button)
+        self._pause_preview = QPushButton("冻结预览", self)
+        self._pause_preview.setCheckable(True)
+        self._pause_preview.setEnabled(False)
+        self._pause_preview.setToolTip("只暂停实时画面，串口接收和录制继续。恢复后直接显示最新帧。")
+        self._pause_preview.toggled.connect(self._toggle_preview)
+        top_controls_row.addWidget(self._pause_preview)
 
         top_controls_row.addSpacing(6)
         top_controls_row.addWidget(QLabel("回放:", self))
@@ -235,14 +256,15 @@ class MainWindow(QMainWindow):
         self._playback_slider.setMaximum(0)
         self._playback_slider.setValue(0)
         self._playback_slider.setEnabled(False)
-        self._playback_slider.setFixedWidth(260)
+        self._playback_slider.setMinimumWidth(94)
+        self._playback_slider.setMaximumWidth(340)
 
         top_controls_row.addWidget(self._play_pause_button)
-        top_controls_row.addWidget(self._playback_slider)
+        top_controls_row.addWidget(self._playback_slider, 1)
         top_controls_row.addWidget(self._speed_combo)
         top_controls_row.addWidget(self._prev_frame_button)
         top_controls_row.addWidget(self._next_frame_button)
-        top_controls_row.addStretch(1)
+
 
         self._capacity_spin = NoWheelSpinBox(self)
         self._capacity_spin.setRange(100, 200000)
@@ -341,9 +363,13 @@ class MainWindow(QMainWindow):
         self._apply_param_button.setMinimumHeight(30)
         filter_panel_layout.addWidget(self._apply_param_button)
 
+        filter_panel_layout.addStretch(1)
+        threshold_panel = QWidget(self)
+        threshold_layout = QVBoxLayout(threshold_panel)
+        threshold_layout.setSpacing(10)
         threshold_title = QLabel("阈值计算:", self)
         threshold_title.setStyleSheet("padding-left: 8px;")
-        filter_panel_layout.addWidget(threshold_title)
+        threshold_layout.addWidget(threshold_title)
 
         threshold_mode_row = QHBoxLayout()
         threshold_mode_row.setContentsMargins(0, 0, 0, 0)
@@ -354,7 +380,7 @@ class MainWindow(QMainWindow):
         self._threshold_mode_combo.addItem("自动", "auto")
         self._threshold_mode_combo.setCurrentIndex(0)
         threshold_mode_row.addWidget(self._threshold_mode_combo, 1)
-        filter_panel_layout.addLayout(threshold_mode_row)
+        threshold_layout.addLayout(threshold_mode_row)
 
         threshold_method_row = QHBoxLayout()
         threshold_method_row.setContentsMargins(0, 0, 0, 0)
@@ -370,7 +396,7 @@ class MainWindow(QMainWindow):
         self._threshold_method_combo.setCurrentIndex(1)
         self._threshold_method_combo.setEnabled(False)
         threshold_method_row.addWidget(self._threshold_method_combo, 1)
-        filter_panel_layout.addLayout(threshold_method_row)
+        threshold_layout.addLayout(threshold_method_row)
 
         gradient_window_row = QHBoxLayout()
         gradient_window_row.setContentsMargins(0, 0, 0, 0)
@@ -383,32 +409,32 @@ class MainWindow(QMainWindow):
         self._threshold_gradient_spin.setSuffix(" 点")
         self._threshold_gradient_spin.setEnabled(False)
         gradient_window_row.addWidget(self._threshold_gradient_spin, 1)
-        filter_panel_layout.addLayout(gradient_window_row)
+        threshold_layout.addLayout(gradient_window_row)
 
         self._threshold_manual_slider = QSlider(Qt.Orientation.Horizontal, self)
         self._threshold_manual_slider.setRange(0, 255)
         self._threshold_manual_slider.setValue(self._threshold_manual_value)
-        filter_panel_layout.addWidget(self._threshold_manual_slider)
+        threshold_layout.addWidget(self._threshold_manual_slider)
 
         self._threshold_manual_spin = NoWheelSpinBox(self)
         self._threshold_manual_spin.setRange(0, 255)
         self._threshold_manual_spin.setValue(self._threshold_manual_value)
-        filter_panel_layout.addWidget(self._threshold_manual_spin)
+        threshold_layout.addWidget(self._threshold_manual_spin)
 
         self._threshold_invert_button = QPushButton("反转: 关", self)
         self._threshold_invert_button.setMinimumHeight(28)
-        filter_panel_layout.addWidget(self._threshold_invert_button)
+        threshold_layout.addWidget(self._threshold_invert_button)
 
         self._threshold_status_label = QLabel("当前阈值: 128 (手动)", self)
         self._threshold_status_label.setStyleSheet("padding-left: 8px;")
-        self._threshold_status_label.setVisible(False)
-        filter_panel_layout.addWidget(self._threshold_status_label)
+        self._threshold_status_label.setVisible(True)
+        threshold_layout.addWidget(self._threshold_status_label)
 
         self._threshold_comparison_label = QLabel("对比 平均:- Otsu:- 迭代:- 百分位:- 梯度:-", self)
         self._threshold_comparison_label.setStyleSheet("padding-left: 8px;")
         self._threshold_comparison_label.setWordWrap(True)
         self._threshold_comparison_label.setVisible(False)
-        filter_panel_layout.addWidget(self._threshold_comparison_label)
+        threshold_layout.addWidget(self._threshold_comparison_label)
 
         self._threshold_compare_table = QTableWidget(5, 2, self)
         self._threshold_compare_table.setHorizontalHeaderLabels(["方法", "阈值"])
@@ -423,8 +449,8 @@ class MainWindow(QMainWindow):
             "QTableWidget::item { color: #EAEAEA; padding-left: 6px; padding-right: 6px; }"
         )
         self._threshold_compare_table.setFixedHeight(156)
-        self._threshold_compare_table.setVisible(False)
-        filter_panel_layout.addWidget(self._threshold_compare_table)
+        self._threshold_compare_table.verticalHeader().setDefaultSectionSize(24)
+        threshold_layout.addWidget(self._threshold_compare_table)
 
         self.set_threshold_compare_rows([
             ("平均值", "-"),
@@ -434,10 +460,11 @@ class MainWindow(QMainWindow):
             ("梯度", "-"),
         ])
 
-        filter_panel_layout.addStretch(1)
+        threshold_layout.addStretch(1)
 
         self._waveform_widget = WaveformWidget(self)
         self._binary_preview_widget = BinaryPreviewWidget(self)
+        self._waveform_widget.pixel_axis_changed.connect(self._binary_preview_widget.set_pixel_axis)
         left_splitter = QSplitter(Qt.Orientation.Vertical, self)
         left_splitter.addWidget(self._waveform_widget)
         left_splitter.addWidget(self._binary_preview_widget)
@@ -447,16 +474,21 @@ class MainWindow(QMainWindow):
         self._raw_stream_widget = RawStreamWidget(self)
 
         self._side_panel = QWidget(self)
-        self._side_panel.setFixedWidth(220)
         side_layout = QVBoxLayout(self._side_panel)
         side_layout.setContentsMargins(10, 12, 10, 8)
         side_layout.setSpacing(10)
-        cache_title = QLabel("缓存上限:", self)
+        side_layout.addWidget(QLabel("场景标签（可选）", self))
+        self._scene_label = QLineEdit(self)
+        self._scene_label.setMaxLength(60)
+        self._scene_label.setPlaceholderText("如 3→5 / 门前 / 开灯")
+        self._scene_label.setToolTip("开始录制时固定本批标签，随原始数据导出。")
+        side_layout.addWidget(self._scene_label)
+        cache_title = QLabel("每批上限（满后覆盖）", self)
         cache_title.setStyleSheet("padding-left: 8px;")
         side_layout.addWidget(cache_title)
         side_layout.addWidget(self._capacity_spin)
 
-        batch_title = QLabel("缓存列表:", self)
+        batch_title = QLabel("暂存批次 · 待导出", self)
         batch_title.setStyleSheet("padding-left: 8px;")
         side_layout.addWidget(batch_title)
         self._batch_list_table = QTableWidget(0, 1, self)
@@ -474,8 +506,10 @@ class MainWindow(QMainWindow):
             "QTableWidget::item { color: #EAEAEA; padding-left: 8px; padding-right: 8px; }"
             "QTableWidget::item:selected { background-color: #2A2A2A; color: #FFFFFF; }"
         )
-        self._batch_list_table.setFixedHeight(140)
-        side_layout.addWidget(self._batch_list_table)
+        self._batch_list_table.setMinimumHeight(90)
+        self._batch_list_table.setWordWrap(False)
+        self._batch_list_table.verticalHeader().setDefaultSectionSize(54)
+        side_layout.addWidget(self._batch_list_table, 1)
 
         batch_button_row = QHBoxLayout()
         batch_button_row.setContentsMargins(0, 0, 0, 0)
@@ -492,43 +526,42 @@ class MainWindow(QMainWindow):
         batch_button_row.addWidget(self._remove_batch_button)
         side_layout.addLayout(batch_button_row)
 
-        side_layout.addWidget(self._filter_panel)
+        self._export_all_button = QPushButton("导出全部暂存批次", self)
+        self._export_all_button.setEnabled(False)
+        self._export_all_button.clicked.connect(lambda: self._recording_controller.export_batches(force_all=True))
+        side_layout.addWidget(self._export_all_button)
+        hint = QLabel("仅暂存内存，结束后请导出 CSV。", self)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #9BAAB6;")
+        side_layout.addWidget(hint)
 
-        side_layout.addStretch(1)
-
-        self._settings_scroll = QScrollArea(self)
-        self._settings_scroll.setWidgetResizable(True)
-        self._settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._settings_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._settings_scroll.setFrameShape(QFrame.Shape.StyledPanel)
-        self._settings_scroll.setStyleSheet(
-            "QScrollArea { background-color: #0F0F0F; border: 1px solid #2A2A2A; }"
-            "QScrollBar:vertical { background: transparent; width: 0px; margin: 0; }"
-            "QScrollBar::handle:vertical { background: transparent; min-height: 0px; border: none; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
-        )
-        self._settings_scroll.viewport().setStyleSheet("background-color: #0F0F0F;")
-        self._side_panel.setStyleSheet("background-color: #0F0F0F; color: #EAEAEA;")
-        self._filter_panel.setStyleSheet("background-color: #0F0F0F; color: #EAEAEA;")
-        self._settings_scroll.setWidget(self._side_panel)
-        self._settings_scroll.setFixedWidth(220)
+        self._tabs = QTabWidget(self)
+        self._tabs.setFixedWidth(244)
+        for title, panel in (("采集", self._side_panel), ("滤波", self._filter_panel), ("阈值", threshold_panel)):
+            scroll = QScrollArea(self._tabs)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            panel.setStyleSheet("background-color: #101417; color: #EAEAEA;")
+            scroll.setWidget(panel)
+            self._tabs.addTab(scroll, title)
+        self._tabs.currentChanged.connect(self._refresh_threshold_tab)
 
         right_top = QWidget(self)
         right_top_layout = QHBoxLayout(right_top)
         right_top_layout.setContentsMargins(0, 0, 0, 0)
         right_top_layout.setSpacing(8)
         right_top_layout.addWidget(self._table_widget, 1)
-        right_top_layout.addWidget(self._settings_scroll)
+        right_top_layout.addWidget(self._tabs)
 
         right_vertical = QSplitter(Qt.Orientation.Vertical, self)
         right_vertical.addWidget(right_top)
         right_vertical.addWidget(self._raw_stream_widget)
-        right_vertical.setSizes([460, 260])
+        right_vertical.setSizes([540, 180])
 
         self._main_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._main_splitter.addWidget(left_splitter)
         self._main_splitter.addWidget(right_vertical)
-        self._main_splitter.setSizes([980, 380])
+        self._main_splitter.setSizes([840, 500])
 
         root_layout.addLayout(top_controls_row)
         root_layout.addWidget(self._main_splitter, 1)
@@ -540,9 +573,14 @@ class MainWindow(QMainWindow):
         status_bar = QStatusBar(self)
         self._status_label = QLabel("状态: 未连接", self)
         self._frame_label = QLabel("帧号: 0", self)
-        self._stats_label = QLabel("统计: 接收0 | 坏帧0 | 录制0", self)
+        self._frame_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._status_label.setMinimumWidth(60)
+        self._stats_label = QLabel("接收 0  ·  坏帧 0  ·  缓存 0", self)
         self._record_runtime_label = QLabel("录制: 00:00 | FPS: 0.00", self)
-        status_bar.addWidget(self._status_label)
+        self._stream_stats = QLabel("预览合并 0", self)
+        self._stream_stats.setToolTip("接收速度快于预览或冻结时，未单独绘制的帧；不代表录制丢帧。")
+        status_bar.addWidget(self._status_label, 1)
+        status_bar.addPermanentWidget(self._stream_stats)
         status_bar.addWidget(self._stats_label)
         status_bar.addWidget(self._record_runtime_label)
         status_bar.addPermanentWidget(self._frame_label)
@@ -588,19 +626,26 @@ class MainWindow(QMainWindow):
         self._port_combo.popup_opened.connect(self._serial_controller.on_port_combo_popup)
         self._port_combo.popup_closed.connect(self._serial_controller.on_port_combo_hide)
 
-        self._bridge.data_received.connect(self._on_data_received)
-        self._bridge.connect_result.connect(self._on_connect_result)
-        self._bridge.disconnect_result.connect(self._on_disconnect_result)
-        self._serial_manager.register_callback(self._on_serial_payload)
+        self._bridge.ports_ready.connect(self._apply_ports, Qt.ConnectionType.QueuedConnection)
+        self._bridge.receive_error.connect(self._on_receive_error, Qt.ConnectionType.QueuedConnection)
+        self._bridge.connect_result.connect(self._on_connect_result, Qt.ConnectionType.QueuedConnection)
+        self._bridge.disconnect_result.connect(self._on_disconnect_result, Qt.ConnectionType.QueuedConnection)
+
 
     def _apply_dark_theme(self) -> None:
         self.setStyleSheet(
             "QMainWindow { background-color: #0F0F0F; }"
             "QLabel { color: #EAEAEA; }"
+            "QTabWidget::pane { border: 1px solid #29333A; }"
+            "QTabBar::tab { background: #171C20; color: #B1BEC9; padding: 7px 17px; }"
+            "QTabBar::tab:selected { color: #52D8F4; border-bottom: 2px solid #52D8F4; }"
+            "QLineEdit { border: 1px solid #32404B; padding: 7px; border-radius: 4px; }"
             "QComboBox, QPushButton, QSpinBox, QDoubleSpinBox { background-color: #1A1A1A; color: #EAEAEA; border: 1px solid #2A2A2A; border-radius: 4px; padding: 6px 8px; }"
             "QComboBox QAbstractItemView { background-color: #1A1A1A; color: #EAEAEA; border: 1px solid #2A2A2A; selection-background-color: #2A2A2A; selection-color: #FFFFFF; }"
             "QComboBox::item { color: #EAEAEA; }"
-            "QPushButton:hover { background-color: #242424; }"
+            "QPushButton:hover { background-color: #273942; border-color: #438799; }"
+            "QPushButton:checked { color: #FFE2A0; background-color: #493B1F; border-color: #AB8343; }"
+            "QPushButton:disabled, QComboBox:disabled { color: #858C96; background-color: #171A1E; }"
             "QStatusBar { background-color: #141414; color: #D0D0D0; border-top: 1px solid #2A2A2A; }"
             "QSplitter::handle { background: #202020; }"
             "QMenuBar { background-color: #161616; color: #EAEAEA; }"
@@ -613,24 +658,15 @@ class MainWindow(QMainWindow):
             "QMessageBox QPushButton:hover { background-color: #343434; }"
         )
 
-    def _set_connect_indicator(self, connected: bool, blinking: bool = False) -> None:
-        if not connected:
-            color = "#808080"
-        elif blinking:
-            color = "#808080"
-        else:
-            color = "#2EDB6E"
+    def _set_connect_indicator(self, connected: bool) -> None:
+        self._connect_button.setText("断开" if connected else "连接")
+        color = "#136955" if connected else "#145A86"
         self._connect_button.setStyleSheet(
-            f"QPushButton {{ background-color: {color}; border: 2px solid #101010; border-radius: 10px; padding: 0; }}"
-            "QPushButton:hover { border: 2px solid #FFFFFF; }"
+            f"QPushButton:enabled {{ background: {color}; color: white; font-weight: bold; }}"
         )
 
-    def _blink_connect_indicator(self) -> None:
-        if not self._connected:
-            self._set_connect_indicator(False)
-            return
-        self._set_connect_indicator(True, blinking=True)
-        QTimer.singleShot(170, lambda: self._set_connect_indicator(True, blinking=False) if self._connected else self._set_connect_indicator(False))
+    def _toggle_preview(self, paused: bool) -> None:
+        self._pause_preview.setText("恢复预览" if paused else "冻结预览")
 
     def _set_record_button_state(self, recording: bool) -> None:
         if recording:
@@ -639,7 +675,7 @@ class MainWindow(QMainWindow):
                 "QPushButton { background-color: #C62828; color: #FFFFFF; border: 1px solid #8E0000; border-radius: 4px; padding: 6px 10px; }"
             )
         else:
-            self._record_button.setText("开始录制")
+            self._record_button.setText("录制原始帧")
             self._record_button.setStyleSheet("")
 
     def set_status_text(self, text: str) -> None:
@@ -651,15 +687,22 @@ class MainWindow(QMainWindow):
     def set_connection_state(self, connected: bool, status_text: str | None = None) -> None:
         self._connected = connected
         self._set_connect_indicator(connected)
+        self._record_button.setEnabled(connected)
+        self._pause_preview.setEnabled(connected)
+        if not connected:
+            self._pause_preview.setChecked(False)
         if status_text is not None:
             self._status_label.setText(status_text)
 
-    def render_frame_views(self, raw_payload: list[int], filtered_payload: list[int], frame_no: int, frame_label: str | None = None) -> None:
+    def render_frame_views(
+        self, raw_payload: list[int], filtered_payload: list[int], frame_no: int,
+        frame_label: str | None = None, stage_curves: list[tuple[str, list[int]]] | None = None,
+    ) -> None:
         self._last_raw_payload = list(raw_payload)
         self._latest_payload = list(raw_payload)
         self._latest_filtered_payload = list(filtered_payload)
         self._latest_frame_no = frame_no
-        self._waveform_widget.update_curves(raw_payload, filtered_payload)
+        self._waveform_widget.update_curves(raw_payload, filtered_payload, stage_curves)
         self._threshold_controller.refresh_with_payload(filtered_payload)
         self._table_widget.update_data(filtered_payload)
         if frame_label is None:
@@ -668,7 +711,7 @@ class MainWindow(QMainWindow):
             self._frame_label.setText(frame_label)
 
     def set_stats_counts(self, received_ok: int, bad_frames: int, record_count: int) -> None:
-        self._stats_label.setText(f"统计: 接收{received_ok} | 坏帧{bad_frames} | 录制{record_count}")
+        self._stats_label.setText(f"接收 {received_ok}  ·  坏帧 {bad_frames}  ·  缓存 {record_count}")
 
     def set_filter_pipeline_rows(self, names: list[str]) -> None:
         table = self._filter_pipeline_table
@@ -707,6 +750,12 @@ class MainWindow(QMainWindow):
     def refresh_ports(self) -> None:
         self._serial_controller.refresh_ports()
 
+    def _apply_ports(self, ports: list[str]) -> None:
+        self._serial_controller.apply_ports(ports)
+
+    def _on_receive_error(self, attempt_id: int, message: str) -> None:
+        self._serial_controller.on_receive_error(attempt_id, message)
+
     def _toggle_connection(self) -> None:
         self._serial_controller.toggle_connection()
 
@@ -721,7 +770,6 @@ class MainWindow(QMainWindow):
 
     def _on_data_received(self, payload: list[int], frame_no: int, _timestamp: float) -> None:
         self._serial_controller.on_data_received(payload, frame_no, _timestamp)
-        self._refresh_export_action_state()
 
     def _on_connect_result(self, success: bool, message: str, port: str, baudrate: int, attempt_id: int) -> None:
         self._serial_controller.on_connect_result(success, message, port, baudrate, attempt_id)
@@ -841,17 +889,16 @@ class MainWindow(QMainWindow):
     def set_threshold_compare_rows(self, rows: list[tuple[str, str]]) -> None:
         table = self._threshold_compare_table
         table.blockSignals(True)
-        table.clearContents()
         table.setRowCount(len(rows))
         for row_idx, (method_name, threshold_text) in enumerate(rows):
-            method_item = QTableWidgetItem(method_name)
-            method_item.setForeground(QColor("#EAEAEA"))
-            method_item.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-            value_item = QTableWidgetItem(threshold_text)
-            value_item.setForeground(QColor("#EAEAEA"))
-            value_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            table.setItem(row_idx, 0, method_item)
-            table.setItem(row_idx, 1, value_item)
+            for column, text in enumerate((method_name, threshold_text)):
+                item = table.item(row_idx, column)
+                if item is None:
+                    item = QTableWidgetItem()
+                    item.setForeground(QColor("#EAEAEA"))
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    table.setItem(row_idx, column, item)
+                item.setText(text)
         table.blockSignals(False)
 
     def set_threshold_manual_enabled(self, enabled: bool) -> None:
@@ -892,6 +939,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_export_action_state(self) -> None:
         self._file_export_data_action.setEnabled(bool(self._record_batches))
+        self._export_all_button.setEnabled(bool(self._record_batches))
 
     def _on_batch_selection_changed(self) -> None:
         has_selection = bool(self._batch_list_table.selectedItems())
@@ -905,13 +953,19 @@ class MainWindow(QMainWindow):
         self._recording_controller.delete_selected_batch()
 
     def get_selected_batch_index(self) -> int:
+        if not self._batch_list_table.selectedItems():
+            return -1
         row = self._batch_list_table.currentRow()
         if row < 0:
             return -1
         return row
 
     def _toggle_filter_panel(self) -> None:
-        self._filter_panel.setVisible(not self._filter_panel.isVisible())
+        self._tabs.setCurrentIndex(0 if self._tabs.currentIndex() == 1 else 1)
+
+    def _refresh_threshold_tab(self, index: int) -> None:
+        if index == 2 and self._latest_filtered_payload:
+            self._threshold_controller.refresh_with_payload(self._latest_filtered_payload)
 
     def _clear_filter_steps(self) -> None:
         steps = self._filter_pipeline.get_steps()
@@ -941,8 +995,12 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "关于", "EasyCCD 上位机\n版本: V1.0")
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        if not self._recording_controller.handle_unsaved_batches_on_close():
+            event.ignore()
+            return
         self._serial_controller.prepare_shutdown()
-        self._recording_controller.handle_unsaved_batches_on_close()
+        self._preview_timer.stop()
+        self._playback_timer.stop()
         self._port_fast_refresh_timer.stop()
         self._port_slow_refresh_timer.stop()
         self._connect_watchdog_timer.stop()
