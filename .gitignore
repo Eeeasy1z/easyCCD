@@ -2,3 +2,8 @@
 *.pyc
 /Lib
 /Scripts
+
+# Local recordings and experiment reports (not test fixtures)
+/数据保存/
+/EasyCCD-Datasets/
+*.ccdpart

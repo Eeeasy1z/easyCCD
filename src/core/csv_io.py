@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -51,7 +52,8 @@ def iter_csv_records(path: str | Path, *, skip_invalid: bool = False, require_ra
     Missing legacy metadata is None; malformed rows raise CsvRowError unless
     skip_invalid is true. CSV syntax and decoding failures are never suppressed.
     """
-    with Path(path).open("r", encoding="utf-8-sig", newline="") as stream:
+    opener = gzip.open if Path(path).suffix.lower() == ".gz" else open
+    with opener(path, "rt", encoding="utf-8-sig", newline="") as stream:
         reader = csv.reader(stream, strict=True)
         header = next(reader, [])
         has_schema = len(header) >= 3 and header[0] == "schema_version"
