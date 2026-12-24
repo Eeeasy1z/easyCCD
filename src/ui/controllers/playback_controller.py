@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import csv
-import math
 from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+from core.csv_io import CsvCancelled, load_playback
+from ui.controllers.csv_task import run_csv_task
 
 
 class PlaybackController:
@@ -45,61 +47,17 @@ class PlaybackController:
         self._window._default_record_dir = path_obj.parent
 
         try:
-            with path_obj.open("r", encoding="utf-8-sig", newline="") as csv_file:
-                rows = csv.reader(csv_file)
-                header = next(rows, [])
-                has_schema = len(header) >= 3 and header[0] == "schema_version"
-                scene_column = header.index("场景标签") if "场景标签" in header else None
-                scenes: dict[int, str] = {}
-                required_pixel_cols = 128
-
-                parsed_entries: list[tuple[float, int, int, tuple[int, float, list[int]]]] = []
-                for raw in rows:
-                    if not raw:
-                        continue
-                    try:
-                        batch_no = 0
-                        if has_schema:
-                            schema_version = raw[0].strip() if len(raw) > 0 else ""
-                            if schema_version == "v2":
-                                if len(raw) < 132:
-                                    continue
-                                batch_no = int(raw[1])
-                                frame_no = int(raw[2])
-                                timestamp = float(raw[3])
-                                pixel_start = 4
-                            elif schema_version == "v1":
-                                if len(raw) < 131:
-                                    continue
-                                frame_no = int(raw[1])
-                                timestamp = float(raw[2])
-                                pixel_start = 3
-                            else:
-                                continue
-                        else:
-                            frame_no = int(raw[0])
-                            timestamp = float(raw[1]) if len(raw) > 1 else 0.0
-                            pixel_start = 2
-                        payload = [int(value) for value in raw[pixel_start : pixel_start + required_pixel_cols]]
-                    except (ValueError, IndexError):
-                        continue
-
-                    if len(payload) < required_pixel_cols:
-                        continue
-                    if not math.isfinite(timestamp) or not all(0 <= px <= 255 for px in payload):
-                        continue
-                    if scene_column is not None and scene_column < len(raw):
-                        scenes.setdefault(batch_no, raw[scene_column][:60])
-                    frame_data = (frame_no, timestamp, payload)
-                    parsed_entries.append((timestamp, batch_no, frame_no, frame_data))
-
-        except (OSError, UnicodeError, csv.Error) as exc:
+            if path_obj.stat().st_size >= 1024 * 1024:
+                parsed_frames, parsed_batch_ids, scenes = run_csv_task(
+                    self._window, "加载回放CSV", lambda cancelled: load_playback(path_obj, cancelled=cancelled)
+                )
+            else:
+                parsed_frames, parsed_batch_ids, scenes = load_playback(path_obj)
+        except CsvCancelled:
+            return
+        except (OSError, UnicodeError, csv.Error, ValueError) as exc:
             QMessageBox.critical(self._window, "加载失败", f"读取CSV失败: {exc}")
             return
-
-        parsed_entries.sort(key=lambda item: (item[0], item[1], item[2]))
-        parsed_frames = [entry[3] for entry in parsed_entries]
-        parsed_batch_ids = [entry[1] for entry in parsed_entries]
 
         if not parsed_frames:
             QMessageBox.warning(self._window, "提示", "未解析到可回放的数据帧。")

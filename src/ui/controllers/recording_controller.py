@@ -2,23 +2,15 @@ from __future__ import annotations
 
 import csv
 from collections import deque
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QTableWidgetItem
 
-
-@dataclass
-class RecordingBatch:
-    started_at: float
-    ended_at: float
-    frames: list[tuple[int, float, list[int]]]
-    overwritten: int = 0
-    scene: str = ""
+from core.csv_io import CsvCancelled, RecordingBatch, export_batches_atomic
+from ui.controllers.csv_task import run_csv_task
 
 
 class RecordingController:
@@ -169,33 +161,23 @@ class RecordingController:
             return False
 
         target = Path(selected_path)
-        temp_path = None
+        if target.suffix.lower() != ".csv":
+            target = target.with_suffix(".csv")
+        frame_count = sum(len(batch.frames) for _, batch in selected_batches)
         try:
-            if target.suffix.lower() != ".csv":
-                target = target.with_suffix(".csv")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            header = ["schema_version", "批次", "帧号", "时间戳"] + [f"像素{i}" for i in range(128)]
-            with NamedTemporaryFile(mode="w", dir=target.parent, newline="", encoding="utf-8-sig", delete=False) as csv_file:
-                temp_path = Path(csv_file.name)
-                writer = csv.writer(csv_file)
-                writer.writerow([*header, "数据来源", "批次覆盖帧数", "场景标签"])
-                for batch_idx, batch in selected_batches:
-                    scene = batch.scene
-                    if scene.startswith(("=", "+", "-", "@")):
-                        scene = "'" + scene  # 避免表格软件把标签当作公式
-                    for frame_no, timestamp, payload in batch.frames:
-                        writer.writerow(["v2", batch_idx, frame_no, f"{timestamp:.6f}", *payload, "raw", batch.overwritten, scene])
-            temp_path.replace(target)
+            if frame_count >= 2000:
+                run_csv_task(
+                    self._window, "导出暂存录制数据",
+                    lambda cancelled: export_batches_atomic(target, selected_batches, cancelled=cancelled),
+                )
+            else:
+                export_batches_atomic(target, selected_batches)
+        except CsvCancelled:
+            return False
         except (OSError, ValueError, csv.Error) as exc:
-            if temp_path is not None:
-                try:
-                    temp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
             QMessageBox.critical(self._window, "导出失败", f"导出失败: {exc}")
             return False
 
-        frame_count = sum(len(batch.frames) for _, batch in selected_batches)
         # 文件对话框也会处理断线信号，期间可能新暂存了一批。只移除实际写出的批次。
         exported = {id(batch) for _, batch in selected_batches}
         self._window._record_batches = [b for b in self._window._record_batches if id(b) not in exported]
