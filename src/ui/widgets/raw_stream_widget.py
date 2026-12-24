@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
 
 class RawStreamWidget(QWidget):
@@ -11,12 +11,19 @@ class RawStreamWidget(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self._text = QTextEdit(self)
+        self._text = QPlainTextEdit(self)
         self._text.setReadOnly(True)
+        self._text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._text.setMaximumBlockCount(300)
+        self._text.setUndoRedoEnabled(False)
+        self._text.setToolTip("最近 300 个预览帧，按协议重建。不是串口全量日志。")
         self._text.setStyleSheet(
-            "QTextEdit { background-color: #111111; color: #EAEAEA; border: 1px solid #2A2A2A; }"
+            "QPlainTextEdit { background-color: #111111; color: #EAEAEA; border: 1px solid #2A2A2A; }"
         )
 
+        title = QLabel("HEX  ·  最近 300 个预览帧", self)
+        title.setStyleSheet("color: #9BAAB6; padding: 4px;")
+        root.addWidget(title)
         root.addWidget(self._text, 1)
 
     def append_frame(self, frame_no: int, payload: list[int], source: str = "串口") -> None:
@@ -27,16 +34,4 @@ class RawStreamWidget(QWidget):
         length_byte = 128
         checksum = (length_byte + sum(normalized_payload)) & 0xFF
         full_frame = [0xAA, 0x55, length_byte, *normalized_payload, checksum]
-        line = " ".join(f"{value:02X}" for value in full_frame)
-        self._text.append(line)
-        self._trim_lines(300)
-        cursor = self._text.textCursor()
-        cursor.movePosition(cursor.MoveOperation.End)
-        self._text.setTextCursor(cursor)
-
-    def _trim_lines(self, max_lines: int) -> None:
-        text = self._text.toPlainText()
-        lines = text.splitlines()
-        if len(lines) <= max_lines:
-            return
-        self._text.setPlainText("\n".join(lines[-max_lines:]))
+        self._text.appendPlainText(bytes(full_frame).hex(" ").upper())
