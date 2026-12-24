@@ -17,6 +17,7 @@ class SerialManager:
         self._receive_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._callback: Callable[[list[int], int, float], None] | None = None
+        self._error_callback: Callable[[str], None] | None = None
         self._frame_counter = 0
         self._received_frame_count = 0
         self._bad_frame_count = 0
@@ -71,6 +72,9 @@ class SerialManager:
             raise TypeError("callback must be callable")
         self._callback = callback
 
+    def register_error_callback(self, callback: Callable[[str], None]) -> None:
+        self._error_callback = callback
+
     def get_stats(self) -> tuple[int, int, int]:
         return (self._frame_counter, self._received_frame_count, self._bad_frame_count)
 
@@ -81,7 +85,9 @@ class SerialManager:
                 break
             try:
                 chunk = current_serial.read(current_serial.in_waiting or 1)
-            except (serial.SerialException, OSError):
+            except (serial.SerialException, OSError) as exc:
+                if not self._stop_event.is_set() and self._error_callback:
+                    self._error_callback(str(exc))
                 self._stop_event.set()
                 break
             if not chunk:
@@ -95,7 +101,9 @@ class SerialManager:
                 return
             header_index = self._buffer.find(self.HEADER)
             if header_index == -1:
-                self._buffer.clear()
+                # 帧头可能跨两次 read；只保留末尾的 AA，避免下一帧被丢弃。
+                keep = 1 if self._buffer.endswith(self.HEADER[:1]) else 0
+                del self._buffer[:len(self._buffer) - keep]
                 return
             if header_index > 0:
                 del self._buffer[:header_index]
@@ -121,5 +129,8 @@ class SerialManager:
             if callback is not None:
                 try:
                     callback(list(payload), self._frame_counter, time.time())
-                except Exception:
-                    continue
+                except Exception as exc:
+                    self._stop_event.set()
+                    if self._error_callback:
+                        self._error_callback(f"处理帧失败: {exc}")
+                    return
