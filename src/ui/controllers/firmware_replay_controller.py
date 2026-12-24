@@ -10,16 +10,21 @@ from core.firmware_replay import analyze
 from ui.controllers.csv_task import run_csv_task
 
 
-def compare_firmware(parent: QWidget, directory: Path) -> None:
-    """Analyze an exported file without switching the current session into playback."""
-    source, _ = QFileDialog.getOpenFileName(parent, "选择 EasyCCD v2 原始帧", str(directory), "CSV 文件 (*.csv)")
-    if not source:
-        return
+def choose_engine(parent: QWidget) -> str:
     # Never infer an executable from the data file or run the suggested one without selection.
     engine, _ = QFileDialog.getOpenFileName(
         parent, "仅选择自己编译的可信 ccd_replay 程序", str(Path.home()),
         "机器人回放器 (ccd_replay.exe ccd_replay)",
     )
+    return engine
+
+
+def compare_firmware(parent: QWidget, directory: Path) -> None:
+    """Analyze an exported file without switching the current session into playback."""
+    source, _ = QFileDialog.getOpenFileName(parent, "选择 EasyCCD v2 原始帧", str(directory), "CSV 文件 (*.csv)")
+    if not source:
+        return
+    engine = choose_engine(parent)
     if not engine:
         return
     path = Path(source)

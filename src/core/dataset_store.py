@@ -128,7 +128,8 @@ def _copy_digest(reader, writer, cancelled: Cancel) -> str:
             writer.write(block)
 
 
-def archive(root: Path, source: Path, meta: dict, *, origin: str = "import", cancelled: Cancel = lambda: False) -> dict:
+def archive(root: Path, source: Path, meta: dict, *, origin: str = "import",
+            acquisition: dict | None = None, cancelled: Cancel = lambda: False) -> dict:
     """Archive the exact input bytes. Never mutate, filter or remove the caller's CSV."""
     fields = metadata(**meta)
     with staging(root / "runs") as temp:
@@ -141,7 +142,7 @@ def archive(root: Path, source: Path, meta: dict, *, origin: str = "import", can
             raise ValueError(f"原始文件已入库或编号冲突：{key}。未覆盖已有实验。")
         quality = inspect_frames(raw, cancelled)
         item = dict(schema=SCHEMA, id=key, created=utc_now(), sha256=digest, bytes=raw.stat().st_size,
-                    origin=origin, **fields, **quality)
+                    origin=origin, acquisition=acquisition, **fields, **quality)
         write_json(temp / "manifest.json", item)
         write_json(temp / "labels.json", [])
         if cancelled():

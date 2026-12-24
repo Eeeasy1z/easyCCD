@@ -30,6 +30,7 @@ class LiveSpool:
         self._dropped = 0
         self._failure: OSError | ValueError | None = None
         self._closing = False
+        self._latest: tuple[int, ...] | None = None
         self._stream = Path(path).open("x", encoding="utf-8-sig", newline="")
         self._thread = threading.Thread(target=self._run, name="dataset-spool", daemon=True)
         try:
@@ -37,6 +38,11 @@ class LiveSpool:
         except BaseException:
             self._stream.close()
             raise
+
+    @property
+    def latest(self) -> tuple[int, ...] | None:
+        with self._lock:
+            return self._latest
 
     @property
     def written(self) -> int:
@@ -68,6 +74,7 @@ class LiveSpool:
                 if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
                     raise ValueError("timestamp must be finite")
                 self._queue.put_nowait((frame_no, timestamp, pixels))
+                self._latest = pixels
             except queue.Full:
                 self._dropped += 1
                 self._failure = ValueError("dataset spool queue is full; recording is incomplete")

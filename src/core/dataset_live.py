@@ -35,7 +35,8 @@ class LiveSession:
             self.capture.set_sink(None)
             self.attached = False
 
-    def finish(self, *, interrupted: bool = False, cancelled: Cancel = lambda: False) -> dict:
+    def finish(self, *, interrupted: bool = False, acquisition: dict | None = None,
+               cancelled: Cancel = lambda: False) -> dict:
         self.detach()
         try:
             self.writer.close()
@@ -46,7 +47,8 @@ class LiveSession:
             raise ValueError("未收到原始帧，没有建立实验")
         if interrupted:
             raise ValueError(f"串口已中断，未自动入库。请检查后选择恢复：{self.folder}")
-        result = archive(self.root, self.source, self.meta, origin="live", cancelled=cancelled)
+        result = archive(self.root, self.source, self.meta, origin="live",
+                         acquisition=acquisition, cancelled=cancelled)
         self._cleanup()
         return result
 

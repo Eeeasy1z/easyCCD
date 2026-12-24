@@ -99,6 +99,7 @@ class MainWindow(QMainWindow):
         self._record_capacity = 5000
         self._recorded_frames: deque[tuple[int, float, list[int]]] = deque(maxlen=self._record_capacity)
         self._default_record_dir = self._app_data_dir
+        self._dataset_root = Path.home() / "EasyCCD-Datasets"
         self._unsaved_recording = False
         self._record_started_at: float | None = None
         self._record_batches: list = []
@@ -169,6 +170,7 @@ class MainWindow(QMainWindow):
         self._tools_menu.addSeparator()
         self._compare_action = QAction("对比固件寻线档位…", self)
         self._tools_menu.addAction(self._compare_action)
+        self._dataset_action = self._tools_menu.addAction("数据集实验室…")
 
         self._settings_menu = menu_bar.addMenu("设置")
         self._settings_choose_dir_action = QAction("设置保存目录", self)
@@ -622,6 +624,7 @@ class MainWindow(QMainWindow):
         self._file_exit_action.triggered.connect(self.close)
         self._tools_toggle_filter_action.triggered.connect(self._toggle_filter_panel)
         self._tools_clear_filter_action.triggered.connect(self._clear_filter_steps)
+        self._dataset_action.triggered.connect(self._open_dataset)
         self._compare_action.triggered.connect(lambda: compare_firmware(self, self._default_record_dir))
         self._settings_choose_dir_action.triggered.connect(self._choose_default_record_dir)
         self._settings_reset_dir_action.triggered.connect(self._reset_default_record_dir)
@@ -984,6 +987,15 @@ class MainWindow(QMainWindow):
 
     def _reset_default_record_dir(self) -> None:
         self._recording_controller.reset_default_record_dir()
+
+    def _open_dataset(self) -> None:
+        from ui.dataset_dialog import DatasetDialog
+
+        dialog = DatasetDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _show_protocol_help(self) -> None:
         QMessageBox.information(
