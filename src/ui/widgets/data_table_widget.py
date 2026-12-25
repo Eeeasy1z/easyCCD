@@ -30,6 +30,9 @@ class DataTableWidget(QWidget):
         )
 
         self._summary = QLabel("最大值: 0 (位置: 0) | 最小值: 0 (位置: 0)", self)
+        self._summary.setWordWrap(True)
+        self._extrema: set[int] = set()
+        self._previous = [0] * self.POINT_COUNT
         self._summary.setStyleSheet("color: #EAEAEA;")
 
         self._value_items: list[QTableWidgetItem] = []
@@ -37,8 +40,8 @@ class DataTableWidget(QWidget):
         for index in range(self.POINT_COUNT):
             index_item = QTableWidgetItem(str(index))
             value_item = QTableWidgetItem("0")
-            index_item.setTextAlignment(int(Qt.AlignmentFlag.AlignCenter))
-            value_item.setTextAlignment(int(Qt.AlignmentFlag.AlignCenter))
+            index_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            value_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             index_item.setForeground(QColor("#EAEAEA"))
             value_item.setForeground(QColor("#EAEAEA"))
             self._table.setItem(index, 0, index_item)
@@ -59,12 +62,12 @@ class DataTableWidget(QWidget):
         min_pos = normalized.index(min_value)
 
         for index, value in enumerate(normalized):
-            self._value_items[index].setText(str(value))
-            if index == max_pos:
-                self._value_items[index].setForeground(QColor("#FF5252"))
-            elif index == min_pos:
-                self._value_items[index].setForeground(QColor("#40C4FF"))
-            else:
-                self._value_items[index].setForeground(QColor("#EAEAEA"))
+            if value != self._previous[index]:
+                self._value_items[index].setText(str(value))
+        self._previous = normalized
+        for index in self._extrema | {max_pos, min_pos}:
+            color = "#FF5252" if index == max_pos else "#40C4FF" if index == min_pos else "#EAEAEA"
+            self._value_items[index].setForeground(QColor(color))
+        self._extrema = {max_pos, min_pos}
 
-        self._summary.setText(f"最大值: {max_value} (位置: {max_pos}) | 最小值: {min_value} (位置: {min_pos})")
+        self._summary.setText(f"最大 {max_value} @ {max_pos}\n最小 {min_value} @ {min_pos}")

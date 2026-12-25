@@ -57,7 +57,7 @@ class ThresholdController:
 
     def refresh_with_payload(self, payload: list[int]) -> None:
         self._window._latest_filtered_payload = list(payload)
-        self._apply_preview_threshold()
+        self._apply_preview_threshold(refresh_comparison=self._window._threshold_compare_table.isVisible())
 
     def _resolve_threshold(self, payload: list[int]) -> tuple[int, str]:
         if self._window._threshold_mode == "manual":
@@ -78,24 +78,6 @@ class ThresholdController:
             THRESHOLD_METHOD_GRADIENT: "梯度",
         }
         return threshold, method_map.get(method, method)
-
-    def _build_comparison_text(self, payload: list[int]) -> str:
-        fixed_value = int(self._window._threshold_manual_value)
-        gradient_radius = int(self._window._threshold_gradient_window_radius)
-        mean_threshold = compute_threshold(payload, "mean", fixed_value=fixed_value)
-        otsu_threshold = compute_threshold(payload, "otsu", fixed_value=fixed_value)
-        iterative_threshold = compute_threshold(payload, THRESHOLD_METHOD_ITERATIVE, fixed_value=fixed_value)
-        percentile_threshold = compute_threshold(payload, "percentile", fixed_value=fixed_value)
-        gradient_threshold = compute_threshold(
-            payload,
-            THRESHOLD_METHOD_GRADIENT,
-            fixed_value=fixed_value,
-            gradient_window_radius=gradient_radius,
-        )
-        return (
-            f"对比 平均:{mean_threshold} Otsu:{otsu_threshold} "
-            f"迭代:{iterative_threshold} 百分位:{percentile_threshold} 梯度:{gradient_threshold}"
-        )
 
     def _build_comparison_rows(self, payload: list[int]) -> list[tuple[str, str]]:
         fixed_value = int(self._window._threshold_manual_value)
@@ -118,7 +100,7 @@ class ThresholdController:
             ),
         ]
 
-    def _apply_preview_threshold(self) -> None:
+    def _apply_preview_threshold(self, refresh_comparison: bool = True) -> None:
         payload = self._window._latest_filtered_payload
         if not payload:
             payload = self._window._latest_payload
@@ -137,8 +119,10 @@ class ThresholdController:
         threshold, method_label = self._resolve_threshold(payload)
         self._window._current_threshold = int(threshold)
         self._window.set_threshold_status_text(int(threshold), method_label)
-        self._window.set_threshold_comparison_text(self._build_comparison_text(payload))
-        self._window.set_threshold_compare_rows(self._build_comparison_rows(payload))
+        if refresh_comparison:
+            rows = self._build_comparison_rows(payload)
+            self._window.set_threshold_comparison_text("对比 " + " ".join(f"{k}:{v}" for k, v in rows))
+            self._window.set_threshold_compare_rows(rows)
         self._window._binary_preview_widget.update_from_payload(
             payload,
             threshold=int(threshold),

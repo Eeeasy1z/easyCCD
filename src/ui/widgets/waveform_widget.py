@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import pyqtgraph as pg
+from PySide6.QtCore import QPointF, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 
 class WaveformWidget(QWidget):
+    pixel_axis_changed = Signal(float, float, float, float)
     POINT_COUNT = 128
     STAGE_COLORS = ["#00D8FF", "#FFB300", "#FF4D6D"]
     THRESHOLD_COLOR = "#C792EA"
@@ -45,6 +47,7 @@ class WaveformWidget(QWidget):
         self._plot.setXRange(0, 127)
         self._plot.setYRange(0, 255)
         self._plot.setLimits(xMin=0, xMax=127, yMin=0, yMax=255)
+        self._has_stages: bool | None = None
         self._raw_curve = self._plot.plot(self._x_data, [0] * self.POINT_COUNT, pen=pg.mkPen("#A0A0A0", width=1))
         self._stage_curves = [
             self._plot.plot(self._x_data, [0] * self.POINT_COUNT, pen=pg.mkPen(color, width=2))
@@ -60,6 +63,18 @@ class WaveformWidget(QWidget):
         self._plot.addItem(self._threshold_line)
 
         layout.addWidget(self._plot)
+        view = self._plot.getViewBox()
+        view.sigResized.connect(self._publish_axis)
+        view.sigXRangeChanged.connect(self._publish_axis)
+
+    def _publish_axis(self) -> None:
+        # 波形和下方条带在同一个垂直分隔器中，横向原点相同。跟随缩放和坐标轴宽度。
+        view = self._plot.getViewBox()
+        rect = view.sceneBoundingRect()
+        offset = self._plot.x()
+        zero = offset + view.mapViewToScene(QPointF(0, 0)).x()
+        one = offset + view.mapViewToScene(QPointF(1, 0)).x()
+        self.pixel_axis_changed.emit(zero, one - zero, offset + rect.left(), offset + rect.right())
 
     def update_data(self, data: list[int]) -> None:
         self.update_curves(data, data, [])
@@ -80,8 +95,13 @@ class WaveformWidget(QWidget):
         self._raw_curve.setData(self._x_data, raw)
 
         stages = stage_curves or []
-        if not stages:
+        if not stages and raw != filtered:
             stages = [("滤波1", filtered)]
+        if self._has_stages != bool(stages):
+            self._has_stages = bool(stages)
+            color = "#A0A0A0" if stages else self.STAGE_COLORS[0]
+            self._legend_labels[0].setStyleSheet(f"color: {color};")
+            self._raw_curve.setPen(pg.mkPen(color, width=1 if stages else 2))
 
         visible_count = min(len(stages), len(self._stage_curves))
         for idx, curve in enumerate(self._stage_curves):
